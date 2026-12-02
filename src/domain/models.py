@@ -77,3 +77,37 @@ class SubmittedFile:
 class TeamMember:
     user_id: str
     name: str
+
+
+@dataclass(frozen=True)
+class VideoSeries:
+    ref_id: str
+    title: str
+    source: str
+    url: str
+    path: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LectureVideo:
+    video_id: str
+    title: str
+    date: str
+    description: str
+    duration_seconds: int | None
+    source: str
+    series_ref_id: str
+    series_title: str
+    download_url: str
+    filename: str
+
+
+@dataclass(frozen=True)
+class DownloadedVideo:
+    video_id: str
+    title: str
+    series_title: str
+    local_path: str
+    size_bytes: int
+    status: str
+    message: str = ""

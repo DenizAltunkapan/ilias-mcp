@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 
+import anyio
 import requests
 from mcp.server.mcpserver import Context, MCPServer
 
@@ -15,6 +16,7 @@ from services.course_service import CourseService, IliasCourseError
 from services.exercise_service import ExerciseService, IliasExerciseError
 from services.news_service import IliasNewsError, NewsService
 from services.repository_service import IliasRepositoryError, RepositoryService
+from services.video_service import IliasVideoError, VideoService
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -33,6 +35,7 @@ class AppContext:
         news_service: NewsService,
         repository_service: RepositoryService,
         exercise_service: ExerciseService,
+        video_service: VideoService,
     ) -> None:
         self.settings = settings
         self.auth_service = auth_service
@@ -41,6 +44,7 @@ class AppContext:
         self.news_service = news_service
         self.repository_service = repository_service
         self.exercise_service = exercise_service
+        self.video_service = video_service
 
 
 @asynccontextmanager
@@ -77,6 +81,12 @@ async def lifespan(_: MCPServer) -> AsyncIterator[AppContext]:
     exercise_service = ExerciseService(
         settings=settings, session=session, auth_service=auth_service
     )
+    video_service = VideoService(
+        settings=settings,
+        session=session,
+        auth_service=auth_service,
+        repository_service=repository_service,
+    )
     logger.info("ILIAS MCP server initialized and ready.")
     global _APP_STATE
     _APP_STATE = AppContext(
@@ -87,6 +97,7 @@ async def lifespan(_: MCPServer) -> AsyncIterator[AppContext]:
         news_service=news_service,
         repository_service=repository_service,
         exercise_service=exercise_service,
+        video_service=video_service,
     )
     try:
         yield _APP_STATE
@@ -380,6 +391,119 @@ async def download_file(
             "size_bytes": file.size_bytes,
             "status": file.status,
         },
+    }
+
+
+@mcp.tool()
+async def list_lecture_videos(
+    ctx: Context[AppContext],
+    ref_id: str,
+    max_depth: int = 3,
+) -> dict[str, object]:
+    """List lecture recordings (Opencast series and MediaCasts).
+
+    `ref_id` may be a video series itself or a course/folder; for a course the
+    folders below it are searched up to `max_depth` levels deep.
+    """
+    app = _app(ctx)
+
+    def collect() -> list[dict[str, object]]:
+        found = []
+        for series in app.video_service.find_series(ref_id, max_depth=max_depth):
+            videos = app.video_service.list_videos(series)
+            found.append(
+                {
+                    "ref_id": series.ref_id,
+                    "title": series.title,
+                    "source": series.source,
+                    "path": list(series.path),
+                    "count": len(videos),
+                    "videos": [
+                        {
+                            "video_id": video.video_id,
+                            "title": video.title,
+                            "date": video.date,
+                            "description": video.description,
+                            "duration_seconds": video.duration_seconds,
+                            "downloadable": bool(video.download_url),
+                            "filename": video.filename,
+                        }
+                        for video in videos
+                    ],
+                }
+            )
+        return found
+
+    try:
+        series_list = await anyio.to_thread.run_sync(collect)
+    except (IliasAuthError, IliasRepositoryError, IliasVideoError) as exc:
+        logger.warning("Listing lecture videos failed for ref_id=%s: %s", ref_id, exc)
+        return {"status": "error", "message": str(exc), "ref_id": ref_id, "series": []}
+
+    return {
+        "status": "ok",
+        "ref_id": ref_id,
+        "series_count": len(series_list),
+        "video_count": sum(int(series["count"]) for series in series_list),
+        "series": series_list,
+    }
+
+
+@mcp.tool()
+async def download_lecture_videos(
+    ctx: Context[AppContext],
+    ref_id: str,
+    video_ids: list[str] | None = None,
+    max_videos: int = 5,
+    output_dir: str = "",
+    overwrite: bool = False,
+    max_depth: int = 3,
+) -> dict[str, object]:
+    """Download lecture recordings below a series, course or folder ref_id.
+
+    Pass `video_ids` from list_lecture_videos to pick specific recordings;
+    otherwise every recording is selected. At most `max_videos` files are
+    downloaded per call (recordings are large); call again to continue, since
+    files that already exist are skipped. Files are stored as
+    <output_dir>/<course>/<series>/<date - title>.mp4.
+    """
+    app = _app(ctx)
+    try:
+        results, remaining = await anyio.to_thread.run_sync(
+            lambda: app.video_service.download_videos(
+                ref_id=ref_id,
+                video_ids=video_ids or [],
+                output_dir=output_dir or None,
+                overwrite=overwrite,
+                max_videos=max_videos,
+                max_depth=max_depth,
+            )
+        )
+    except (IliasAuthError, IliasRepositoryError, IliasVideoError, OSError) as exc:
+        logger.warning("Lecture video download failed for ref_id=%s: %s", ref_id, exc)
+        return {"status": "error", "message": str(exc), "ref_id": ref_id, "videos": []}
+
+    counts: dict[str, int] = {}
+    for result in results:
+        counts[result.status] = counts.get(result.status, 0) + 1
+    return {
+        "status": "ok",
+        "ref_id": ref_id,
+        "output_dir": output_dir or app.settings.download_dir,
+        "counts": counts,
+        "remaining": remaining,
+        "videos": [
+            {
+                "video_id": result.video_id,
+                "title": result.title,
+                "series_title": result.series_title,
+                "local_path": result.local_path,
+                "size_bytes": result.size_bytes,
+                "status": result.status,
+                "message": result.message,
+            }
+            for result in results
+        ],
     }
 
 
