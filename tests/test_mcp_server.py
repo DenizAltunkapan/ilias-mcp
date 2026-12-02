@@ -27,6 +27,8 @@ async def test_mcp_lists_supported_tools(monkeypatch) -> None:
         "crawl_repository",
         "download_file",
         "download_repository_files",
+        "list_lecture_videos",
+        "download_lecture_videos",
     }.issubset(names)
 
 

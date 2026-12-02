@@ -5,6 +5,7 @@ from services.calendar_service import CalendarService, IliasCalendarError
 from services.course_service import CourseService, IliasCourseError
 from services.news_service import IliasNewsError, NewsService
 from services.repository_service import IliasRepositoryError, RepositoryService
+from services.video_service import IliasVideoError, VideoService
 
 __all__ = [
     "AuthService",
@@ -15,6 +16,8 @@ __all__ = [
     "IliasCourseError",
     "IliasNewsError",
     "IliasRepositoryError",
+    "IliasVideoError",
     "NewsService",
     "RepositoryService",
+    "VideoService",
 ]

@@ -478,12 +478,12 @@ class RepositoryService:
             return ref
 
         target = qs.get("target", [""])[0]
-        match = re.search(r"(?:file|fold|crs|grp|cat)_(\d+)", target)
+        match = re.search(r"(?:file|fold|crs|grp|cat|xmh|mcst)_(\d+)", target)
         if match:
             return match.group(1)
 
         path = parsed.path.rstrip("/")
-        match = re.search(r"/go/(?:file|fold|crs|grp|cat)/(\d+)", path)
+        match = re.search(r"/go/(?:file|fold|crs|grp|cat|xmh|mcst)/(\d+)", path)
         if match:
             return match.group(1)
         return ""
@@ -524,6 +524,26 @@ class RepositoryService:
 
     @staticmethod
     def _guess_item_type(url: str, icon_alt: str, title: str = "") -> str:
+        lower_url = url.lower()
+        # Video series are recognised by URL alone: their titles often contain
+        # words like "Kurs" or "Ordner" that would misclassify them below.
+        if (
+            "ilobjopencastgui" in lower_url
+            or "/go/xmh/" in lower_url
+            or "target=xmh_" in lower_url
+            or (
+                "ilobjplugindispatchgui" in lower_url
+                and "forwardcmd=showseries" in lower_url
+            )
+        ):
+            return "opencast"
+        if (
+            "ilobjmediacastgui" in lower_url
+            or "ilmediacasthandlergui" in lower_url
+            or "/go/mcst/" in lower_url
+            or "target=mcst_" in lower_url
+        ):
+            return "mediacast"
         text = f"{url} {icon_alt} {title}".lower()
         if "ilobjcoursegui" in text or "/go/crs/" in text or "kurs" in text:
             return "course"

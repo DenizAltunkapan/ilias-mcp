@@ -21,6 +21,11 @@ Production-oriented MCP server for ILIAS login, enrolled course listing, dashboa
 - [download_file](#download_file): download one file object by ref ID
 - [download_repository_files](#download_repository_files): recursively download matching files and preserve ILIAS folders
 
+### Lecture Videos
+
+- [list_lecture_videos](#list_lecture_videos): list lecture recordings (Opencast series and ILIAS MediaCasts) of a course, folder or series
+- [download_lecture_videos](#download_lecture_videos): download recordings by video ID, a few per call, skipping files that already exist
+
 ### Exercise Submission
 
 - [list_exercise_assignments](#list_exercise_assignments): list assignments (Übungsblätter) for an exercise object by ref ID
@@ -57,7 +62,8 @@ cp .env.example .env
 
 Edit [.env.example](.env.example) / `.env` and set your credentials.
 `ILIAS_DOWNLOAD_DIR` is optional and controls where `download_file` and
-`download_repository_files` store files locally.
+`download_repository_files` store files locally; `download_lecture_videos` uses
+it as well.
 
 ## Run
 
@@ -72,6 +78,7 @@ ilias-mcp
 - On process restart, login is re-established on demand.
 - Downloads use the official ILIAS file routes used by the Stuttgart fork, including ilObjFileGUI sendfile and goto.php file download routes.
 - Start with [list_courses](#list_courses), then call [crawl_repository](#crawl_repository) or [download_repository_files](#download_repository_files) with the course ref ID.
+- For lecture videos: call [list_lecture_videos](#list_lecture_videos) with a course ref ID, then [download_lecture_videos](#download_lecture_videos) with the `video_ids` you want. Recordings are large, so at most `max_videos` (default 5) are fetched per call; `remaining` says how many are left. Recordings whose download the lecturer disabled are listed with `downloadable: false` and are not fetched.
 - For exercise submission: use [list_exercise_assignments](#list_exercise_assignments) to get `ass_id` values, then [submit_exercise_file](#submit_exercise_file) with the local file path.
 - For team management: use [search_users](#search_users) to find a teammate's login name, then [add_team_member](#add_team_member).
 
