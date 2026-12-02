@@ -6,8 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 
 import requests
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.session import ServerSession
+from mcp.server.mcpserver import Context, MCPServer
 
 from core.config import Settings, load_settings
 from services.auth_service import AuthService, IliasAuthError
@@ -19,6 +18,9 @@ from services.repository_service import IliasRepositoryError, RepositoryService
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+_APP_STATE: AppContext | None = None
 
 
 class AppContext:
@@ -42,7 +44,7 @@ class AppContext:
 
 
 @asynccontextmanager
-async def lifespan(_: FastMCP) -> AsyncIterator[AppContext]:
+async def lifespan(_: MCPServer) -> AsyncIterator[AppContext]:
     settings = load_settings()
     logger.info(
         "Initializing ILIAS MCP server (base_url=%s, client_id=%s, lang=%s, timeout=%ss)",
@@ -76,7 +78,8 @@ async def lifespan(_: FastMCP) -> AsyncIterator[AppContext]:
         settings=settings, session=session, auth_service=auth_service
     )
     logger.info("ILIAS MCP server initialized and ready.")
-    yield AppContext(
+    global _APP_STATE
+    _APP_STATE = AppContext(
         settings=settings,
         auth_service=auth_service,
         course_service=course_service,
@@ -85,10 +88,14 @@ async def lifespan(_: FastMCP) -> AsyncIterator[AppContext]:
         repository_service=repository_service,
         exercise_service=exercise_service,
     )
-    logger.info("Shutting down ILIAS MCP server.")
+    try:
+        yield _APP_STATE
+    finally:
+        _APP_STATE = None
+        logger.info("Shutting down ILIAS MCP server.")
 
 
-mcp = FastMCP(
+mcp = MCPServer(
     "ilias-mcp",
     lifespan=lifespan,
     instructions=(
@@ -98,7 +105,7 @@ mcp = FastMCP(
 )
 
 
-def _app(ctx: Context[ServerSession, AppContext]) -> AppContext:
+def _app(ctx: Context[AppContext]) -> AppContext:
     app = ctx.request_context.lifespan_context
     if not app:
         raise RuntimeError("Lifespan context is not initialized.")
@@ -106,7 +113,7 @@ def _app(ctx: Context[ServerSession, AppContext]) -> AppContext:
 
 
 @mcp.tool()
-async def login(ctx: Context[ServerSession, AppContext]) -> dict[str, str]:
+async def login(ctx: Context[AppContext]) -> dict[str, str]:
     """Authenticate to ILIAS using credentials from .env."""
     app = _app(ctx)
     try:
@@ -119,7 +126,7 @@ async def login(ctx: Context[ServerSession, AppContext]) -> dict[str, str]:
 
 
 @mcp.tool()
-async def list_courses(ctx: Context[ServerSession, AppContext]) -> dict[str, object]:
+async def list_courses(ctx: Context[AppContext]) -> dict[str, object]:
     """Return all enrolled ILIAS courses with title, URL and ref_id."""
     app = _app(ctx)
     try:
@@ -139,7 +146,7 @@ async def list_courses(ctx: Context[ServerSession, AppContext]) -> dict[str, obj
 
 @mcp.tool()
 async def list_calendar_events(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     seed: str = "",
 ) -> dict[str, object]:
     """List calendar agenda events for a given day (`YYYY-MM-DD`)."""
@@ -180,7 +187,7 @@ async def list_calendar_events(
 
 
 @mcp.tool()
-async def server_info(ctx: Context[ServerSession, AppContext]) -> dict[str, str]:
+async def server_info(ctx: Context[AppContext]) -> dict[str, str]:
     """Return non-sensitive runtime configuration metadata."""
     app = _app(ctx)
     return {
@@ -195,7 +202,7 @@ async def server_info(ctx: Context[ServerSession, AppContext]) -> dict[str, str]
 
 @mcp.tool()
 async def list_repository_items(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
 ) -> dict[str, object]:
     """List child items (course/folder/file/forum/...) under an ILIAS repository ref_id."""
@@ -224,7 +231,7 @@ async def list_repository_items(
 
 @mcp.tool()
 async def get_repository_item_details(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
 ) -> dict[str, object]:
     """Get page-level details for a repository item, including detected file URL if available."""
@@ -240,7 +247,7 @@ async def get_repository_item_details(
 
 @mcp.tool()
 async def get_file_content(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     max_chars: int = 20000,
     max_pdf_pages: int = 20,
@@ -270,7 +277,7 @@ async def get_file_content(
 
 @mcp.tool()
 async def crawl_repository(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     max_depth: int = 8,
 ) -> dict[str, object]:
@@ -293,7 +300,7 @@ async def crawl_repository(
 
 @mcp.tool()
 async def download_repository_files(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     extensions: str = "pdf",
     max_depth: int = 8,
@@ -343,7 +350,7 @@ async def download_repository_files(
 
 @mcp.tool()
 async def download_file(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     output_dir: str = "",
     filename: str = "",
@@ -378,7 +385,7 @@ async def download_file(
 
 @mcp.tool()
 async def list_dashboard_news(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     limit: int = 30,
 ) -> dict[str, object]:
     """List news from the personal ILIAS dashboard (`ilPDNewsGUI`)."""
@@ -410,7 +417,7 @@ async def list_dashboard_news(
 
 @mcp.tool()
 async def list_exercise_assignments(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
 ) -> dict[str, object]:
     """List all assignments (Übungsblätter) for an ILIAS exercise object by ref_id."""
@@ -444,7 +451,7 @@ async def list_exercise_assignments(
 
 @mcp.tool()
 async def submit_exercise_file(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     ass_id: str,
     local_path: str,
@@ -474,7 +481,7 @@ async def submit_exercise_file(
 
 @mcp.tool()
 async def list_submitted_files(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     ass_id: str,
 ) -> dict[str, object]:
@@ -501,7 +508,7 @@ async def list_submitted_files(
 
 @mcp.tool()
 async def delete_submitted_files(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     ass_id: str,
     delivery_ids: list[str],
@@ -528,7 +535,7 @@ async def delete_submitted_files(
 
 @mcp.tool()
 async def list_team_members(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     ass_id: str,
 ) -> dict[str, object]:
@@ -553,7 +560,7 @@ async def list_team_members(
 
 @mcp.tool()
 async def search_users(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     ass_id: str,
     term: str,
@@ -575,7 +582,7 @@ async def search_users(
 
 @mcp.tool()
 async def add_team_member(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     ass_id: str,
     username: str,
@@ -606,7 +613,7 @@ async def add_team_member(
 
 @mcp.tool()
 async def remove_team_member(
-    ctx: Context[ServerSession, AppContext],
+    ctx: Context[AppContext],
     ref_id: str,
     ass_id: str,
     user_id: str,
@@ -636,7 +643,10 @@ async def remove_team_member(
 @mcp.resource("ilias://courses")
 async def courses_resource() -> str:
     """All enrolled ILIAS courses as a context document."""
-    app = _app(mcp.get_context())
+    app = _APP_STATE
+    if app is None:
+        return "Error fetching courses: server is not initialized."
+
     try:
         app.auth_service.ensure_logged_in()
         courses = app.course_service.list_courses()

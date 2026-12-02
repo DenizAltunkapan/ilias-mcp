@@ -1,5 +1,5 @@
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 
 
 @pytest.mark.anyio
@@ -11,7 +11,7 @@ async def test_mcp_lists_supported_tools(monkeypatch) -> None:
 
     from mcp_app.server import mcp
 
-    async with create_connected_server_and_client_session(mcp) as session:
+    async with Client(mcp) as session:
         tools = await session.list_tools()
 
     names = {tool.name for tool in tools.tools}
@@ -39,7 +39,7 @@ async def test_mcp_lists_course_summary_prompt(monkeypatch) -> None:
 
     from mcp_app.server import mcp
 
-    async with create_connected_server_and_client_session(mcp) as session:
+    async with Client(mcp) as session:
         prompts = await session.list_prompts()
 
     names = {prompt.name for prompt in prompts.prompts}
@@ -55,7 +55,7 @@ async def test_mcp_renders_course_summary_prompt(monkeypatch) -> None:
 
     from mcp_app.server import mcp
 
-    async with create_connected_server_and_client_session(mcp) as session:
+    async with Client(mcp) as session:
         prompt = await session.get_prompt(
             "summarize_latest_course_lecture",
             arguments={"course_name": "Analysis 1", "course_ref_id": "12345"},
