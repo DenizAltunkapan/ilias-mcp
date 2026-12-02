@@ -1,10 +1,13 @@
 from datetime import date
 from pathlib import Path
+from typing import Self
+
+import pytest
 
 from core.config import Settings
 from domain.models import LectureVideo, VideoSeries
 from services.repository_service import RepositoryService
-from services.video_service import MEDIACAST, OPENCAST, VideoService
+from services.video_service import MEDIACAST, OPENCAST, IliasVideoError, VideoService
 
 BASE = "https://ilias3.uni-stuttgart.de"
 EPISODE = (
@@ -228,3 +231,166 @@ def test_download_videos_limits_skips_and_reports(tmp_path, monkeypatch) -> None
         "e": "downloaded",
         "zzz": "not_found",
     }
+
+
+def test_title_with_date_words_does_not_override_date_column() -> None:
+    html = f"""
+    <div id="il_center_col"><table><tbody>
+      <tr>
+        <td><a href="{EPISODE}&amp;id=s/event-t">Tomorrow's Challenges, 10:00</a></td>
+        <td>3. Mai 2024, 09:45</td>
+      </tr>
+    </tbody></table></div>
+    """
+
+    videos = _service()._parse_opencast_series(html, SERIES)
+
+    assert videos[0].date == "2024-05-03 09:45"
+    assert videos[0].filename.startswith("2024-05-03 - Tomorrow")
+
+
+def test_mediacast_dotted_title_still_gets_extension() -> None:
+    html = """<script>il.VideoPlaylist.init('p', 'v', [
+      {"id":"1","title":"Lecture 1.1","mime":"video/mp4","download_url":"x"},
+      {"id":"2","title":"Intro.MP4","mime":"video/mp4","download_url":"y"}
+    ]);</script>"""
+    series = VideoSeries(ref_id="600", title="Videos", source=MEDIACAST, url="")
+
+    videos = _service()._parse_mediacast(html, series)
+
+    assert [v.filename for v in videos] == ["Lecture 1.1.mp4", "Intro.MP4"]
+
+
+def test_disambiguation_never_produces_colliding_names() -> None:
+    def video(video_id: str, filename: str) -> LectureVideo:
+        return LectureVideo(
+            video_id=video_id,
+            title=filename,
+            date="",
+            description="",
+            duration_seconds=None,
+            source=MEDIACAST,
+            series_ref_id="600",
+            series_title="S",
+            download_url="u",
+            filename=filename,
+        )
+
+    videos = [
+        video("abcdefgh-1", "A.mp4"),
+        video("abcdefgh-2", "A.mp4"),
+        # An original name that equals a generated one must stay untouched.
+        video("zzz", "A [abcdefgh].mp4"),
+        video("q1", "B.mp4"),
+        video("q1", "B.mp4"),
+    ]
+
+    names = [v.filename for v in VideoService._disambiguate_filenames(videos)]
+
+    assert len({name.lower() for name in names}) == len(names)
+    assert names[2] == "A [abcdefgh].mp4"
+    assert names == [
+        "A [abcdefgh-1].mp4",
+        "A [abcdefgh-2].mp4",
+        "A [abcdefgh].mp4",
+        "B [q1].mp4",
+        "B [q1-2].mp4",
+    ]
+    # Same input, same names: re-runs keep skipping already downloaded files.
+    again = [v.filename for v in VideoService._disambiguate_filenames(videos)]
+    assert again == names
+
+
+def test_folder_series_paths_include_course_ancestors(monkeypatch) -> None:
+    service = _service()
+    folder_page = """
+    <h1>Lernvideos</h1>
+    <ol class="breadcrumb">
+      <li><a href="https://ilias3.uni-stuttgart.de/go/fold/700">Lernvideos</a></li>
+      <li><a href="https://ilias3.uni-stuttgart.de/go/crs/400">ASE</a></li>
+      <li><a href="https://ilias3.uni-stuttgart.de/go/cat/300">Winter</a></li>
+    </ol>
+    """
+
+    class Page:
+        text = folder_page
+        url = f"{BASE}/ilias.php?baseClass=ilrepositorygui&cmd=view&ref_id=700"
+
+    class Repo:
+        @staticmethod
+        def _repository_url(ref_id: str) -> str:
+            return f"{BASE}/repo/{ref_id}"
+
+        @staticmethod
+        def walk(ref_id: str, max_depth: int, include_unknown_containers: bool):
+            return [
+                {
+                    "title": "Kapitel 2",
+                    "type": MEDIACAST,
+                    "url": "ilias.php?baseClass=ilmediacasthandlergui&ref_id=710",
+                    "ref_id": "710",
+                    "path": ["Kapitel 2: Planung", "Kapitel 2"],
+                }
+            ]
+
+    class Auth:
+        @staticmethod
+        def ensure_logged_in() -> None:
+            return None
+
+    service.auth_service = Auth()
+    service.repository_service = Repo()
+    monkeypatch.setattr(service, "_get", lambda url, label: Page())
+
+    (series,) = service.find_series("700")
+
+    assert series.path == ("ASE", "Lernvideos", "Kapitel 2: Planung")
+
+
+class _FakeResponse:
+    def __init__(self, chunks: list[bytes], length: int, fail: bool = False) -> None:
+        self.headers = {"Content-Type": "video/mp4", "Content-Length": str(length)}
+        self._chunks = chunks
+        self._fail = fail
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int):
+        yield from self._chunks
+        if self._fail:
+            raise OSError("connection reset")
+
+
+def test_stream_to_file_uses_private_temp_and_cleans_up(tmp_path) -> None:
+    service = _service(tmp_path)
+    target = tmp_path / "Series" / "video.mp4"
+    responses = iter(
+        [
+            _FakeResponse([b"abc"], length=3),
+            _FakeResponse([b"ab"], length=3),  # truncated by the server
+            _FakeResponse([b"a"], length=3, fail=True),  # connection dropped
+        ]
+    )
+
+    class Auth:
+        @staticmethod
+        def get(url: str, **kwargs: object) -> _FakeResponse:
+            return next(responses)
+
+    service.auth_service = Auth()
+
+    service._stream_to_file("https://cdn/x.mp4", target)
+    assert target.read_bytes() == b"abc"
+
+    other = tmp_path / "Series" / "other.mp4"
+    with pytest.raises(IliasVideoError, match="incomplete download"):
+        service._stream_to_file("https://cdn/y.mp4", other)
+    with pytest.raises(OSError, match="connection reset"):
+        service._stream_to_file("https://cdn/z.mp4", other)
+
+    # Only the finished file remains: no shared or leftover .part files.
+    assert sorted(p.name for p in target.parent.iterdir()) == ["video.mp4"]

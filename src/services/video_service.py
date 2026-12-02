@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
+import tempfile
 from collections.abc import Iterable
 from dataclasses import replace
 from datetime import date, timedelta
@@ -56,6 +58,9 @@ _RELATIVE_OFFSETS = {
     "tomorrow": 1,
 }
 _CHUNK_SIZE = 1024 * 1024
+_MEDIA_EXTENSIONS = frozenset(
+    {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg"}
+)
 
 
 class IliasVideoError(RuntimeError):
@@ -96,6 +101,10 @@ class VideoService:
                 )
             ]
 
+        # A folder's walk() paths start below the folder, so prepend the trail
+        # from its course; otherwise the same recording lands in a different
+        # directory depending on whether it was requested via course or folder.
+        ancestors = self._course_path_from_breadcrumbs(resp.text, ref_id)
         series: list[VideoSeries] = []
         entries = self.repository_service.walk(
             ref_id=ref_id, max_depth=max_depth, include_unknown_containers=False
@@ -111,7 +120,7 @@ class VideoService:
                     title=str(entry["title"]),
                     source=entry_type,
                     url=str(entry["url"]),
-                    path=tuple(part for part in [title, *parents] if part),
+                    path=tuple(part for part in [*ancestors, title, *parents] if part),
                 )
             )
         return series
@@ -251,10 +260,12 @@ class VideoService:
 
             raw_date = ""
             for cell in row.find_all(["td", "dd"]):
+                # The title cell can contain date-like words ("Tomorrow's ..."),
+                # so skip it and accept only cells that are a date as a whole.
+                if any(link in episode_links for link in cell.find_all("a")):
+                    continue
                 text = self._clean(cell.get_text(" ", strip=True))
-                if text and (
-                    _ABSOLUTE_DATE.search(text) or _RELATIVE_DATE.search(text)
-                ):
+                if _ABSOLUTE_DATE.fullmatch(text) or _RELATIVE_DATE.fullmatch(text):
                     raw_date = text
                     break
 
@@ -312,7 +323,8 @@ class VideoService:
                 duration = None
 
             filename = title or f"video-{video_id}"
-            if not PurePosixPath(filename).suffix:
+            # Titles like "Lecture 1.1" have a dot but no real extension.
+            if PurePosixPath(filename).suffix.lower() not in _MEDIA_EXTENSIONS:
                 mime = str(item.get("mime") or "")
                 filename += mimetypes.guess_extension(mime) or ".mp4"
             videos.append(
@@ -376,21 +388,48 @@ class VideoService:
 
     @staticmethod
     def _disambiguate_filenames(videos: list[LectureVideo]) -> list[LectureVideo]:
+        """Give every recording of a series its own filename, deterministically.
+
+        Unique names are kept and reserved first. Duplicates get the video id
+        appended (short form, then the full id, then a counter) until the name
+        is free, so no recording can be skipped or overwritten as another one.
+        """
         counts: dict[str, int] = {}
         for video in videos:
-            counts[video.filename.lower()] = counts.get(video.filename.lower(), 0) + 1
+            key = video.filename.lower()
+            counts[key] = counts.get(key, 0) + 1
+        used = {name for name, count in counts.items() if count == 1}
+
         result: list[LectureVideo] = []
         for video in videos:
-            if counts[video.filename.lower()] > 1:
-                path = PurePosixPath(video.filename)
-                suffix = re.sub(r"[^A-Za-z0-9]", "", video.video_id)[:8]
-                video = replace(video, filename=f"{path.stem} [{suffix}]{path.suffix}")
-            result.append(video)
+            if counts[video.filename.lower()] == 1:
+                result.append(video)
+                continue
+            path = PurePosixPath(video.filename)
+            token = re.sub(r"[^A-Za-z0-9-]", "", video.video_id) or "video"
+            candidates = [token[:8], token]
+            candidate = ""
+            for tag in candidates:
+                candidate = f"{path.stem} [{tag}]{path.suffix}"
+                if candidate.lower() not in used:
+                    break
+            counter = 2
+            while candidate.lower() in used:
+                candidate = f"{path.stem} [{token}-{counter}]{path.suffix}"
+                counter += 1
+            used.add(candidate.lower())
+            result.append(replace(video, filename=candidate))
         return result
 
     def _stream_to_file(self, url: str, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(target.name + ".part")
+        # A unique temp file per transfer, so parallel downloads of the same
+        # recording cannot truncate or rename each other's partial data.
+        fd, partial_name = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".part", dir=target.parent
+        )
+        os.close(fd)
+        partial = Path(partial_name)
         try:
             with self.auth_service.get(
                 url,
