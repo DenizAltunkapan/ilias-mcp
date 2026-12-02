@@ -2,6 +2,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from core.config import Settings
+from domain.models import RepositoryItem
 from services.repository_service import RepositoryService
 
 
@@ -162,3 +163,124 @@ def test_html_body_without_content_type_is_still_rejected() -> None:
 
 def test_fix_mojibake_filename() -> None:
     assert RepositoryService._fix_mojibake("Ãbungsblatt03.pdf") == "Übungsblatt03.pdf"
+
+
+def test_item_types_come_from_row_icons() -> None:
+    html = """
+    <div id="il_center_col">
+      <div class="ilObjListRow">
+        <img src="./images/standard/icon_copa.svg" alt="Inhaltsseite" />
+        <img src="./images/standard/in_progress.svg" alt="In Bearbeitung" />
+        <h4 class="il-item-title">
+          <a href="https://ilias3.uni-stuttgart.de/go/copa/101">About</a>
+        </h4>
+      </div>
+      <div class="ilObjListRow">
+        <img src="./images/standard/icon_fold.svg" alt="Ordner" />
+        <h4 class="il-item-title">
+          <a href="https://ilias3.uni-stuttgart.de/go/fold/102">Kursmaterial</a>
+        </h4>
+      </div>
+      <div class="ilObjListRow">
+        <img src="./images/standard/icon_wiki.svg" alt="Wiki" />
+        <h4 class="il-item-title">
+          <a href="ilias.php?baseClass=ilWikiHandlerGUI&ref_id=103&cmd=view">Infos</a>
+        </h4>
+      </div>
+    </div>
+    """
+
+    items = _service()._extract_items(html, current_ref_id="999")
+
+    assert [(item.title, item.item_type, item.ref_id) for item in items] == [
+        ("About", "content_page", "101"),
+        # Previously "course" because the title contains "Kurs".
+        ("Kursmaterial", "folder", "102"),
+        ("Infos", "wiki", "103"),
+    ]
+
+
+def test_session_icon_outside_title_block_is_used() -> None:
+    html = """
+    <div id="il_center_col">
+      <div class="ilContainerListItemOuter">
+        <div class="ilContainerListItemCB">
+          <a href="ilias.php?cmdClass=ilObjCourseGUI&cmd=view&ref_id=999&expand=1">
+            <img src="./images/nav/tree_col.svg" alt="Ausklappen" />
+          </a>
+        </div>
+        <div class="ilContainerListItemIcon">
+          <img class="ilListItemIcon" src="./images/standard/icon_sess.svg" alt="Sitzung" />
+        </div>
+        <div class="il_ContainerListItem">
+          <a class="il_ContainerItemTitle"
+             href="ilias.php?baseClass=ilrepositorygui&cmd=infoScreen&ref_id=201">
+            15. Okt 2026, 15:45 - 17:15: Lecture
+          </a>
+        </div>
+      </div>
+    </div>
+    """
+
+    items = _service()._extract_items(html, current_ref_id="999")
+
+    assert [(item.item_type, item.ref_id) for item in items] == [("session", "201")]
+
+
+def test_type_ids_in_links_are_recognised() -> None:
+    extract = RepositoryService._extract_ref_id
+    base = "https://ilias3.uni-stuttgart.de"
+    assert extract(f"{base}/go/exc/4615304") == "4615304"
+    assert extract(f"{base}/go/copa/4638307") == "4638307"
+    assert extract(f"{base}/goto.php?target=sess_55") == "55"
+    # Not a repository object: user profiles must not become items.
+    assert extract(f"{base}/goto.php?target=usr_3089914") == ""
+
+    guess = RepositoryService._guess_item_type
+    assert guess(f"{base}/go/exc/1", "") == "exercise"
+    assert guess(f"{base}/goto.php?target=webr_2", "") == "weblink"
+    link = "ilias.php?baseClass=ilLinkResourceHandlerGUI&ref_id=3&cmd=calldirectlink"
+    assert guess(link, "") == "weblink"
+    # Untyped links still fall back to the keyword heuristics.
+    assert guess("ilias.php?baseClass=ilrepositorygui&ref_id=4", "Kurs") == "course"
+
+
+def test_ambiguous_icons_are_ignored() -> None:
+    html = BeautifulSoup(
+        """
+        <div>
+          <img src="icon_fold.svg" /><img src="icon_file.svg" />
+        </div>
+        """,
+        "html.parser",
+    )
+
+    assert RepositoryService._icon_type(html.div) == ""
+
+
+def test_walk_does_not_descend_into_skipped_types(monkeypatch) -> None:
+    service = _service()
+    pages = {
+        "1": [
+            RepositoryItem("Lecture 1", "session", "u", "10"),
+            RepositoryItem("Slides", "folder", "u", "11"),
+        ],
+        "10": [RepositoryItem("Session slides", "file", "u", "100")],
+        "11": [RepositoryItem("Week 1", "file", "u", "110")],
+    }
+    monkeypatch.setattr(service, "list_items", lambda ref_id: pages.get(ref_id, []))
+
+    class Auth:
+        @staticmethod
+        def ensure_logged_in() -> None:
+            return None
+
+    service.auth_service = Auth()
+
+    everything = [row["ref_id"] for row in service.walk("1")]
+    skipped = [
+        row["ref_id"] for row in service.walk("1", skip_types=frozenset({"session"}))
+    ]
+
+    assert everything == ["10", "100", "11", "110"]
+    assert skipped == ["10", "11", "110"]

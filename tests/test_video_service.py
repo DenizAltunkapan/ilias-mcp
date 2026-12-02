@@ -322,7 +322,13 @@ def test_folder_series_paths_include_course_ancestors(monkeypatch) -> None:
             return f"{BASE}/repo/{ref_id}"
 
         @staticmethod
-        def walk(ref_id: str, max_depth: int, include_unknown_containers: bool):
+        def walk(
+            ref_id: str,
+            max_depth: int,
+            include_unknown_containers: bool,
+            skip_types: frozenset[str],
+        ):
+            assert "session" in skip_types
             return [
                 {
                     "title": "Kapitel 2",

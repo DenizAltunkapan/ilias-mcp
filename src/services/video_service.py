@@ -106,8 +106,13 @@ class VideoService:
         # directory depending on whether it was requested via course or folder.
         ancestors = self._course_path_from_breadcrumbs(resp.text, ref_id)
         series: list[VideoSeries] = []
+        # Courses can hold dozens of sessions; recordings live in the course
+        # tree, so descending into each session would only cost requests.
         entries = self.repository_service.walk(
-            ref_id=ref_id, max_depth=max_depth, include_unknown_containers=False
+            ref_id=ref_id,
+            max_depth=max_depth,
+            include_unknown_containers=False,
+            skip_types=frozenset({"session"}),
         )
         for entry in entries:
             entry_type = str(entry.get("type", ""))

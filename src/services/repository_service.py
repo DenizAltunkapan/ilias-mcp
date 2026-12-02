@@ -20,6 +20,64 @@ class IliasRepositoryError(RuntimeError):
     pass
 
 
+# ILIAS repository object type ids (as used in /go/<type>/<ref_id>,
+# goto.php?target=<type>_<ref_id> and icon_<type>.svg) mapped to item types.
+OBJECT_TYPES: dict[str, str] = {
+    "bibl": "bibliography",
+    "blog": "blog",
+    "book": "booking",
+    "cat": "category",
+    "chtr": "chat",
+    "cmix": "learning_module",
+    "copa": "content_page",
+    "crs": "course",
+    "dcl": "data_collection",
+    "exc": "exercise",
+    "file": "file",
+    "fold": "folder",
+    "frm": "forum",
+    "glo": "glossary",
+    "grp": "group",
+    "htlm": "learning_module",
+    "iass": "individual_assessment",
+    "itgr": "item_group",
+    "lm": "learning_module",
+    "lso": "learning_sequence",
+    "mcst": "mediacast",
+    "mep": "media_pool",
+    "poll": "poll",
+    "qpl": "question_pool",
+    "root": "root",
+    "sahs": "learning_module",
+    "sess": "session",
+    "svy": "survey",
+    "tst": "test",
+    "webr": "weblink",
+    "wiki": "wiki",
+    "xmh": "opencast",
+}
+_TYPE_ALTERNATION = "|".join(OBJECT_TYPES)
+_TARGET_REF = re.compile(rf"^(?:{_TYPE_ALTERNATION})_(\d+)")
+_GO_REF = re.compile(rf"/go/(?:{_TYPE_ALTERNATION})/(\d+)")
+_GO_TYPE = re.compile(rf"/go/({_TYPE_ALTERNATION})/\d+")
+_TARGET_TYPE = re.compile(rf"[?&]target=({_TYPE_ALTERNATION})_\d+")
+_ICON_TYPE = re.compile(r"icon_([a-z]+)\.svg")
+# GUI classes of objects that link via ilias.php?...&ref_id= without a type id.
+_GUI_TYPES: dict[str, str] = {
+    "ilwikihandlergui": "wiki",
+    "illinkresourcehandlergui": "weblink",
+    "ilobjcontentpagegui": "content_page",
+    "ilobjsessiongui": "session",
+    "ilobjtestgui": "test",
+    "illmpresentationgui": "learning_module",
+    "ilobjdatacollectiongui": "data_collection",
+    "ilobjitemgroupgui": "item_group",
+    "ilobjopencastgui": "opencast",
+    "ilobjmediacastgui": "mediacast",
+    "ilmediacasthandlergui": "mediacast",
+}
+
+
 class RepositoryService:
     CONTAINER_TYPES: ClassVar[set[str]] = {
         "category",
@@ -27,7 +85,10 @@ class RepositoryService:
         "exercise",
         "folder",
         "group",
+        "item_group",
         "root",
+        # Sessions list the materials assigned to them.
+        "session",
         "item",
     }
 
@@ -48,8 +109,12 @@ class RepositoryService:
         ref_id: str,
         max_depth: int = 8,
         include_unknown_containers: bool = True,
+        skip_types: frozenset[str] = frozenset(),
     ) -> list[dict[str, object]]:
-        """Return a flat, depth-first repository listing below a ref_id."""
+        """Return a flat, depth-first repository listing below a ref_id.
+
+        Items whose type is in skip_types are listed but not descended into.
+        """
         self.auth_service.ensure_logged_in()
         max_depth = max(0, min(max_depth, 25))
         results: list[dict[str, object]] = []
@@ -62,6 +127,7 @@ class RepositoryService:
             visited=visited,
             results=results,
             include_unknown_containers=include_unknown_containers,
+            skip_types=skip_types,
         )
         return results
 
@@ -262,6 +328,7 @@ class RepositoryService:
         visited: set[str],
         results: list[dict[str, object]],
         include_unknown_containers: bool,
+        skip_types: frozenset[str],
     ) -> None:
         if depth > max_depth or ref_id in visited:
             return
@@ -282,6 +349,8 @@ class RepositoryService:
             should_recurse = item.item_type in self.CONTAINER_TYPES
             if item.item_type == "item":
                 should_recurse = include_unknown_containers
+            if item.item_type in skip_types:
+                should_recurse = False
             if should_recurse and item.ref_id not in visited:
                 self._walk(
                     ref_id=item.ref_id,
@@ -291,6 +360,7 @@ class RepositoryService:
                     visited=visited,
                     results=results,
                     include_unknown_containers=include_unknown_containers,
+                    skip_types=skip_types,
                 )
 
     def _extract_items(
@@ -369,7 +439,9 @@ class RepositoryService:
         if container:
             icon = container.find("img", alt=True)
             icon_alt = self._clean(icon.get("alt", "")) if icon else ""
-        item_type = self._guess_item_type(url, icon_alt, title)
+        item_type = self._guess_item_type(
+            url, icon_alt, title, icon_type=self._icon_type(container)
+        )
 
         return RepositoryItem(title=title, item_type=item_type, url=url, ref_id=ref_id)
 
@@ -478,15 +550,34 @@ class RepositoryService:
             return ref
 
         target = qs.get("target", [""])[0]
-        match = re.search(r"(?:file|fold|crs|grp|cat|xmh|mcst)_(\d+)", target)
+        match = _TARGET_REF.search(target)
         if match:
             return match.group(1)
 
         path = parsed.path.rstrip("/")
-        match = re.search(r"/go/(?:file|fold|crs|grp|cat|xmh|mcst)/(\d+)", path)
+        match = _GO_REF.search(path)
         if match:
             return match.group(1)
         return ""
+
+    @staticmethod
+    def _icon_type(container: Tag | None) -> str:
+        """Object type id from the row's icon_<type>.svg, if unambiguous."""
+        if container is None:
+            return ""
+        # The icon of a list row can sit beside the block holding the title.
+        scope = container.find_parent(class_="ilContainerListItemOuter") or container
+        icon = scope.find("img", class_="ilListItemIcon")
+        candidates = [icon] if icon else scope.find_all("img", src=_ICON_TYPE)
+        types = {
+            match.group(1)
+            for img in candidates
+            if (match := _ICON_TYPE.search(str(img.get("src", ""))))
+            and match.group(1) in OBJECT_TYPES
+        }
+        # A wide fallback container can hold several items; only trust a
+        # single, unambiguous icon.
+        return types.pop() if len(types) == 1 else ""
 
     @staticmethod
     def _is_repository_href(href: str) -> bool:
@@ -523,47 +614,42 @@ class RepositoryService:
         return title
 
     @staticmethod
-    def _guess_item_type(url: str, icon_alt: str, title: str = "") -> str:
+    def _guess_item_type(
+        url: str, icon_alt: str, title: str = "", icon_type: str = ""
+    ) -> str:
+        # The row icon and the type id in the URL are authoritative; the
+        # keyword heuristics below are only a fallback for untyped links.
+        if icon_type in OBJECT_TYPES:
+            return OBJECT_TYPES[icon_type]
         lower_url = url.lower()
-        # Video series are recognised by URL alone: their titles often contain
-        # words like "Kurs" or "Ordner" that would misclassify them below.
+        match = _GO_TYPE.search(lower_url) or _TARGET_TYPE.search(lower_url)
+        if match:
+            return OBJECT_TYPES[match.group(1)]
+        for gui_class, item_type in _GUI_TYPES.items():
+            if gui_class in lower_url:
+                return item_type
+        # Opencast series are served by the generic plugin dispatcher.
         if (
-            "ilobjopencastgui" in lower_url
-            or "/go/xmh/" in lower_url
-            or "target=xmh_" in lower_url
-            or (
-                "ilobjplugindispatchgui" in lower_url
-                and "forwardcmd=showseries" in lower_url
-            )
+            "ilobjplugindispatchgui" in lower_url
+            and "forwardcmd=showseries" in lower_url
         ):
             return "opencast"
-        if (
-            "ilobjmediacastgui" in lower_url
-            or "ilmediacasthandlergui" in lower_url
-            or "/go/mcst/" in lower_url
-            or "target=mcst_" in lower_url
-        ):
-            return "mediacast"
         text = f"{url} {icon_alt} {title}".lower()
-        if "ilobjcoursegui" in text or "/go/crs/" in text or "kurs" in text:
+        if "ilobjcoursegui" in text or "kurs" in text:
             return "course"
-        if "ilobjfoldergui" in text or "/go/fold/" in text or "ordner" in text:
+        if "ilobjfoldergui" in text or "ordner" in text:
             return "folder"
-        if "ilobjfilegui" in text or "/go/file/" in text or "datei" in text:
+        if "ilobjfilegui" in text or "datei" in text:
             return "file"
-        if "ilobjcategorygui" in text or "/go/cat/" in text or "kategorie" in text:
+        if "ilobjcategorygui" in text or "kategorie" in text:
             return "category"
-        if "ilobjgroupgui" in text or "/go/grp/" in text or "gruppe" in text:
+        if "ilobjgroupgui" in text or "gruppe" in text:
             return "group"
         if "ilobjforumgui" in text or "forum" in text:
             return "forum"
         # Exercises drive the submission tools, so they deserve their own type
         # instead of the generic "item" bucket.
-        if (
-            "ilexercisehandlergui" in text
-            or "ilobjexercisegui" in text
-            or "/go/exc/" in text
-        ):
+        if "ilexercisehandlergui" in text or "ilobjexercisegui" in text:
             return "exercise"
         return "item"
 
