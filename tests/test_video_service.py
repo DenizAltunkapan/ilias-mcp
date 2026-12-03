@@ -5,6 +5,7 @@ from typing import Self
 import pytest
 
 from core.config import Settings
+from core.dates import parse_ilias_date
 from domain.models import LectureVideo, VideoSeries
 from services.repository_service import RepositoryService
 from services.video_service import MEDIACAST, OPENCAST, IliasVideoError, VideoService
@@ -111,7 +112,7 @@ def test_parse_mediacast_playlist_json() -> None:
 
 def test_parse_ilias_date_variants() -> None:
     today = date(2026, 12, 2)
-    parse = VideoService.parse_ilias_date
+    parse = parse_ilias_date
     assert parse("8. Jan 2021, 12:48", today) == "2021-01-08 12:48"
     assert parse("3. Mär 2024", today) == "2024-03-03"
     assert parse("17. Dec 2023, 9:05", today) == "2023-12-17 09:05"

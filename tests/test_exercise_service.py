@@ -105,3 +105,38 @@ def test_find_url_with_ass_id_unescapes_html_entities() -> None:
     )
     assert "&amp;" not in url
     assert url.endswith("ass_id=42")
+
+
+def test_overview_reports_course_from_breadcrumbs(monkeypatch) -> None:
+    page = """
+    <ol class="breadcrumb">
+      <li><a href="ilias.php?cmdClass=ilObjExerciseGUI&ref_id=4621901">Homework</a></li>
+      <li><a href="https://ilias3.uni-stuttgart.de/go/crs/4553285">PQC</a></li>
+      <li><a href="https://ilias3.uni-stuttgart.de/go/cat/4547047">Winter</a></li>
+    </ol>
+    <table><tr>
+      <td><a href="ilias.php?cmdClass=ilExAssignmentPresentationGUI&ass_id=7">Sheet 1</a></td>
+      <td>Abgabetermin: 8. Jan 2027, 14:00 nicht abgegeben</td>
+    </tr></table>
+    """
+
+    class Page:
+        text = page
+
+    class Auth:
+        @staticmethod
+        def ensure_logged_in() -> None:
+            return None
+
+    service = ExerciseService.__new__(ExerciseService)
+    service.auth_service = Auth()
+    monkeypatch.setattr(service, "_overview_url", lambda ref_id: ref_id)
+    monkeypatch.setattr(service, "_get", lambda url, label: Page())
+
+    overview = service.overview("4621901")
+
+    assert overview.course_title == "PQC"
+    assert [(a.ass_id, a.title, a.status) for a in overview.assignments] == [
+        ("7", "Sheet 1", "nicht abgegeben")
+    ]
+    assert service.list_assignments("4621901") == overview.assignments

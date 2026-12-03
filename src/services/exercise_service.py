@@ -9,8 +9,9 @@ import requests
 from bs4 import BeautifulSoup
 
 from core.config import Settings
-from domain.models import ExerciseAssignment, TeamMember
+from domain.models import ExerciseAssignment, ExerciseOverview, TeamMember
 from services.auth_service import AuthService
+from services.repository_service import RepositoryService
 
 
 class IliasExerciseError(RuntimeError):
@@ -28,10 +29,25 @@ class ExerciseService:
     # Assignments
 
     def list_assignments(self, ref_id: str) -> list[ExerciseAssignment]:
+        return self.overview(ref_id).assignments
+
+    def overview(self, ref_id: str) -> ExerciseOverview:
+        """Assignments of an exercise plus the course it belongs to."""
         self.auth_service.ensure_logged_in()
         url = self._overview_url(ref_id)
         resp = self._get(url, f"exercise overview {ref_id}")
-        return self._extract_assignments(resp.text, ref_id)
+        course_title = next(
+            (
+                title
+                for title, href in RepositoryService.breadcrumbs(resp.text)
+                if RepositoryService.is_course_href(href)
+            ),
+            "",
+        )
+        return ExerciseOverview(
+            course_title=course_title,
+            assignments=self._extract_assignments(resp.text, ref_id),
+        )
 
     def _extract_assignments(self, html: str, ref_id: str) -> list[ExerciseAssignment]:
         soup = BeautifulSoup(html, "html.parser")

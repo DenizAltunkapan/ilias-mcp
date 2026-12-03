@@ -67,6 +67,27 @@ class ExerciseAssignment:
 
 
 @dataclass(frozen=True)
+class ExerciseOverview:
+    course_title: str
+    assignments: list[ExerciseAssignment]
+
+
+@dataclass(frozen=True)
+class IliasTask:
+    title: str
+    item_type: str
+    context: str
+    start: str
+    end: str
+    url: str
+    ref_id: str
+    ass_id: str = ""
+    course: str = ""
+    assignment: str = ""
+    status: str = ""
+
+
+@dataclass(frozen=True)
 class SubmittedFile:
     filename: str
     size: str

@@ -46,6 +46,12 @@ class Settings:
         return f"{self.ilias_base_url}/ilias.php?{query}"
 
     @property
+    def tasks_url(self) -> str:
+        # "Aufgaben" in the main bar: open submissions and drafts with deadlines
+        # from all courses, derived by ILIAS itself.
+        return f"{self.ilias_base_url}/ilias.php?baseClass=ilderivedtasksgui"
+
+    @property
     def dashboard_news_url(self) -> str:
         query = urlencode(
             {

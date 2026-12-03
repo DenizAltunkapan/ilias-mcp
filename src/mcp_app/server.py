@@ -16,6 +16,7 @@ from services.course_service import CourseService, IliasCourseError
 from services.exercise_service import ExerciseService, IliasExerciseError
 from services.news_service import IliasNewsError, NewsService
 from services.repository_service import IliasRepositoryError, RepositoryService
+from services.task_service import IliasTaskError, TaskService
 from services.video_service import IliasVideoError, VideoService
 
 logging.basicConfig(level=logging.INFO)
@@ -36,6 +37,7 @@ class AppContext:
         repository_service: RepositoryService,
         exercise_service: ExerciseService,
         video_service: VideoService,
+        task_service: TaskService,
     ) -> None:
         self.settings = settings
         self.auth_service = auth_service
@@ -45,6 +47,7 @@ class AppContext:
         self.repository_service = repository_service
         self.exercise_service = exercise_service
         self.video_service = video_service
+        self.task_service = task_service
 
 
 @asynccontextmanager
@@ -87,6 +90,12 @@ async def lifespan(_: MCPServer) -> AsyncIterator[AppContext]:
         auth_service=auth_service,
         repository_service=repository_service,
     )
+    task_service = TaskService(
+        settings=settings,
+        session=session,
+        auth_service=auth_service,
+        exercise_service=exercise_service,
+    )
     logger.info("ILIAS MCP server initialized and ready.")
     global _APP_STATE
     _APP_STATE = AppContext(
@@ -98,6 +107,7 @@ async def lifespan(_: MCPServer) -> AsyncIterator[AppContext]:
         repository_service=repository_service,
         exercise_service=exercise_service,
         video_service=video_service,
+        task_service=task_service,
     )
     try:
         yield _APP_STATE
@@ -535,6 +545,54 @@ async def list_dashboard_news(
                 "url": item.url,
             }
             for item in news
+        ],
+    }
+
+
+@mcp.tool()
+async def list_upcoming_deadlines(
+    ctx: Context[AppContext],
+    include_without_deadline: bool = False,
+    include_details: bool = True,
+) -> dict[str, object]:
+    """List open submissions across all courses, earliest deadline first.
+
+    Reads ILIAS' own task list ("Aufgaben"), which holds the currently open
+    exercise assignments of every course. With `include_details`, each one is
+    enriched with its course, assignment title and submission status; `ref_id`
+    and `ass_id` can be passed straight to the submission tools. Tasks without
+    a deadline (e.g. unpublished forum drafts) are only included on request.
+    """
+    app = _app(ctx)
+    try:
+        tasks = await anyio.to_thread.run_sync(
+            lambda: app.task_service.list_tasks(include_details=include_details)
+        )
+    except (IliasAuthError, IliasTaskError) as exc:
+        logger.warning("Listing upcoming deadlines failed: %s", exc)
+        return {"status": "error", "message": str(exc), "tasks": []}
+
+    if not include_without_deadline:
+        tasks = [task for task in tasks if task.end]
+    return {
+        "status": "ok",
+        "count": len(tasks),
+        "tasks": [
+            {
+                "title": task.title,
+                "type": task.item_type,
+                "course": task.course,
+                "context": task.context,
+                "assignment": task.assignment,
+                "start": task.start,
+                "end": task.end,
+                "days_left": TaskService.days_left(task.end),
+                "status": task.status,
+                "ref_id": task.ref_id,
+                "ass_id": task.ass_id,
+                "url": task.url,
+            }
+            for task in tasks
         ],
     }
 

@@ -7,7 +7,7 @@ import re
 import tempfile
 from collections.abc import Iterable
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urljoin, urlparse
 
@@ -15,6 +15,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from core.config import Settings
+from core.dates import ABSOLUTE_DATE, RELATIVE_DATE, parse_ilias_date
 from domain.models import DownloadedVideo, LectureVideo, VideoSeries
 from services.auth_service import AuthService
 from services.repository_service import RepositoryService
@@ -23,40 +24,6 @@ OPENCAST = "opencast"
 MEDIACAST = "mediacast"
 VIDEO_SOURCES = (OPENCAST, MEDIACAST)
 
-_MONTHS = {
-    "jan": 1,
-    "feb": 2,
-    "mär": 3,
-    "mrz": 3,
-    "mar": 3,
-    "apr": 4,
-    "mai": 5,
-    "may": 5,
-    "jun": 6,
-    "jul": 7,
-    "aug": 8,
-    "sep": 9,
-    "okt": 10,
-    "oct": 10,
-    "nov": 11,
-    "dez": 12,
-    "dec": 12,
-}
-_ABSOLUTE_DATE = re.compile(
-    r"(\d{1,2})\.?\s*([A-Za-zÄäÖöÜü]{3,})\.?\s*(\d{4})(?:,\s*(\d{1,2}):(\d{2}))?"
-)
-_RELATIVE_DATE = re.compile(
-    r"(heute|today|gestern|yesterday|morgen|tomorrow)(?:,\s*(\d{1,2}):(\d{2}))?",
-    re.IGNORECASE,
-)
-_RELATIVE_OFFSETS = {
-    "heute": 0,
-    "today": 0,
-    "gestern": -1,
-    "yesterday": -1,
-    "morgen": 1,
-    "tomorrow": 1,
-}
 _CHUNK_SIZE = 1024 * 1024
 _MEDIA_EXTENSIONS = frozenset(
     {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg"}
@@ -270,7 +237,7 @@ class VideoService:
                 if any(link in episode_links for link in cell.find_all("a")):
                     continue
                 text = self._clean(cell.get_text(" ", strip=True))
-                if _ABSOLUTE_DATE.fullmatch(text) or _RELATIVE_DATE.fullmatch(text):
+                if ABSOLUTE_DATE.fullmatch(text) or RELATIVE_DATE.fullmatch(text):
                     raw_date = text
                     break
 
@@ -286,7 +253,7 @@ class VideoService:
                 else ""
             )
 
-            iso_date = self.parse_ilias_date(raw_date, today) if raw_date else ""
+            iso_date = parse_ilias_date(raw_date, today) if raw_date else ""
             extension = self._extension_from_url(download_url) or ".mp4"
             base = f"{iso_date[:10]} - {title}" if iso_date else title
             videos.append(
@@ -366,30 +333,6 @@ class VideoService:
             if isinstance(items, list):
                 return items
         return []
-
-    @staticmethod
-    def parse_ilias_date(text: str, today: date | None = None) -> str:
-        """Turn ILIAS dates like '8. Jan 2021, 12:48' into '2021-01-08 12:48'."""
-        today = today or date.today()
-        match = _ABSOLUTE_DATE.search(text)
-        if match:
-            day, month_name, year, hour, minute = match.groups()
-            month = _MONTHS.get(month_name[:3].lower())
-            if month is None:
-                return ""
-            try:
-                parsed = date(int(year), month, int(day))
-            except ValueError:
-                return ""
-        else:
-            match = _RELATIVE_DATE.search(text)
-            if not match:
-                return ""
-            word, hour, minute = match.groups()
-            parsed = today + timedelta(days=_RELATIVE_OFFSETS[word.lower()])
-        if hour is not None:
-            return f"{parsed.isoformat()} {int(hour):02d}:{minute}"
-        return parsed.isoformat()
 
     @staticmethod
     def _disambiguate_filenames(videos: list[LectureVideo]) -> list[LectureVideo]:
@@ -493,30 +436,22 @@ class VideoService:
     @classmethod
     def _course_path_from_breadcrumbs(cls, html: str, ref_id: str) -> tuple[str, ...]:
         """Titles from the enclosing course down to (excluding) the item itself."""
-        soup = BeautifulSoup(html, "html.parser")
-        crumbs = soup.select_one(".breadcrumb, .il-breadcrumbs")
-        if crumbs is None:
-            return ()
-        entries = [
-            (cls._clean(link.get_text(" ", strip=True)), str(link.get("href", "")))
-            for link in crumbs.find_all("a", href=True)
-        ]
+        entries = RepositoryService.breadcrumbs(html)
 
         def is_current(href: str) -> bool:
             return RepositoryService._extract_ref_id(href) == ref_id or bool(
                 cls.classify_url(href)
             )
 
-        def is_course(href: str) -> bool:
-            lower = href.lower()
-            return (
-                "/go/crs/" in lower
-                or "target=crs_" in lower
-                or "ilobjcoursegui" in lower
-            )
-
         current = next((i for i, (_, h) in enumerate(entries) if is_current(h)), None)
-        course = next((i for i, (_, h) in enumerate(entries) if is_course(h)), None)
+        course = next(
+            (
+                i
+                for i, (_, h) in enumerate(entries)
+                if RepositoryService.is_course_href(h)
+            ),
+            None,
+        )
         if current is None or course is None:
             return ()
         # ILIAS may render the trail root-first or current-item-first.

@@ -28,6 +28,7 @@ Production-oriented MCP server for ILIAS login, enrolled course listing, dashboa
 
 ### Exercise Submission
 
+- [list_upcoming_deadlines](#list_upcoming_deadlines): list open submissions of all courses, earliest deadline first, with course, assignment and status
 - [list_exercise_assignments](#list_exercise_assignments): list assignments (Übungsblätter) for an exercise object by ref ID
 - [submit_exercise_file](#submit_exercise_file): upload a local file as a submission for an assignment
 - [list_submitted_files](#list_submitted_files): list already submitted files with their delivery IDs
@@ -79,6 +80,7 @@ ilias-mcp
 - Downloads use the official ILIAS file routes used by the Stuttgart fork, including ilObjFileGUI sendfile and goto.php file download routes.
 - Start with [list_courses](#list_courses), then call [crawl_repository](#crawl_repository) or [download_repository_files](#download_repository_files) with the course ref ID.
 - For lecture videos: call [list_lecture_videos](#list_lecture_videos) with a course ref ID, then [download_lecture_videos](#download_lecture_videos) with the `video_ids` you want. Recordings are large, so at most `max_videos` (default 5) are fetched per call; `remaining` says how many are left. Recordings whose download the lecturer disabled are listed with `downloadable: false` and are not fetched.
+- For deadlines: [list_upcoming_deadlines](#list_upcoming_deadlines) reads ILIAS' own task list ("Aufgaben") in one request, plus one request per exercise for course and submission status (`include_details=false` skips those). It shows the assignments ILIAS currently reports as open; assignments that have not started yet are not included. The returned `ref_id` and `ass_id` work with the submission tools.
 - For exercise submission: use [list_exercise_assignments](#list_exercise_assignments) to get `ass_id` values, then [submit_exercise_file](#submit_exercise_file) with the local file path.
 - For team management: use [search_users](#search_users) to find a teammate's login name, then [add_team_member](#add_team_member).
 

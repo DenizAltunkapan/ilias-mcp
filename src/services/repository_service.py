@@ -560,6 +560,25 @@ class RepositoryService:
             return match.group(1)
         return ""
 
+    @classmethod
+    def breadcrumbs(cls, html: str) -> list[tuple[str, str]]:
+        """(title, href) of every link in the page's breadcrumb trail."""
+        soup = BeautifulSoup(html, "html.parser")
+        crumbs = soup.select_one(".breadcrumb, .il-breadcrumbs")
+        if crumbs is None:
+            return []
+        return [
+            (cls._clean(link.get_text(" ", strip=True)), str(link.get("href", "")))
+            for link in crumbs.find_all("a", href=True)
+        ]
+
+    @staticmethod
+    def is_course_href(href: str) -> bool:
+        lower = href.lower()
+        return (
+            "/go/crs/" in lower or "target=crs_" in lower or "ilobjcoursegui" in lower
+        )
+
     @staticmethod
     def _icon_type(container: Tag | None) -> str:
         """Object type id from the row's icon_<type>.svg, if unambiguous."""

@@ -29,6 +29,7 @@ async def test_mcp_lists_supported_tools(monkeypatch) -> None:
         "download_repository_files",
         "list_lecture_videos",
         "download_lecture_videos",
+        "list_upcoming_deadlines",
     }.issubset(names)
 
 
